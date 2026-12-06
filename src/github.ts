@@ -111,13 +111,13 @@ export class GitHub {
 
   // Assigns a number to the proposal
   private async assignNumber() {
-    // Get the current term (each term is 1 year long, starting on the first of the year)
-    // const [startingYear, startingTerm] = [2026, 6];
-    // const currentYear = new Date().getFullYear();
-    // const currentTerm = Math.floor((currentYear - startingYear) / 1) + startingTerm;
-    const currentTerm = 7;
+    // Get the current term (each term is 1 year long, starting on July 1st)
+    const [startingYear, startingTerm] = [2026, 7];
+    const now = new Date();
+    const termStartYear = now.getUTCMonth() < 6 ? now.getUTCFullYear() - 1 : now.getUTCFullYear();
+    const currentTerm = termStartYear - startingYear + startingTerm;
 
-    // Get the number of proposals in the current term
+    // Get the proposals that are already merged
     // filenames in the `src/pages/dao/proposals` directory are of the form `{ep}.mdx`
     const proposals = await this.octokit.rest.repos.getContent({
       owner: this.upstreamOwner,
@@ -131,9 +131,26 @@ export class GitHub {
       throw new Error('Proposals directory not found');
     }
 
-    const currentTermProposals = proposals.data.filter((file) => file.name.startsWith(`${currentTerm}.`));
-    const currentTermProposalCount = currentTermProposals.length;
-    const nextProposalNumber = currentTermProposalCount + 1;
+    // Also get the proposals that are still in an open PR from this bot (branch `prop/{id}`, title `Add EP {ep}`)
+    // Otherwise every proposal that comes in before the previous one is merged gets the same number
+    const pullRequests = await this.octokit.paginate(this.octokit.rest.pulls.list, {
+      owner: this.upstreamOwner,
+      repo: this.upstreamRepo,
+      state: 'open',
+      per_page: 100,
+    });
+
+    const eps = [
+      ...proposals.data.map((file) => file.name),
+      ...pullRequests.filter((pr) => pr.head.ref.startsWith('prop/')).map((pr) => pr.title),
+    ];
+
+    // Take the highest number in the current term instead of counting, so sub-proposals (like 6.6.1) don't throw it off
+    const currentTermNumbers = eps.flatMap((ep) => {
+      const [, term, number] = ep.match(/(\d+)\.(\d+)/) ?? [];
+      return Number(term) === currentTerm ? [Number(number)] : [];
+    });
+    const nextProposalNumber = Math.max(0, ...currentTermNumbers) + 1;
 
     return `${currentTerm}.${nextProposalNumber}`;
   }
